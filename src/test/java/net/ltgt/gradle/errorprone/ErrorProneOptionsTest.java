@@ -5,18 +5,20 @@ import static net.ltgt.gradle.errorprone.ErrorPronePlugin.TEST_SOURCE_SET_NAME_R
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.google.errorprone.ErrorProneOptions.Severity;
+import com.google.errorprone.ErrorProneOptions.SeverityOverride;
 import com.google.errorprone.InvalidCommandLineOptionException;
 import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.function.Consumer;
-import java.util.stream.Collectors;
 import kotlin.Pair;
 import org.gradle.api.InvalidUserDataException;
 import org.gradle.api.model.ObjectFactory;
+import org.gradle.api.provider.Provider;
 import org.gradle.api.provider.ProviderFactory;
 import org.gradle.api.tasks.SourceSet;
 import org.gradle.internal.component.external.model.TestFixturesSupport;
@@ -103,7 +105,7 @@ public class ErrorProneOptionsTest {
     var options = objects.newInstance(ErrorProneOptions.class);
     configure.accept(options);
     var parsedOptions = parseOptions(options);
-    assertOptionsEqual(options, parsedOptions);
+    assertOptionsEqual(options, parsedOptions, List.of());
   }
 
   @Test
@@ -197,17 +199,25 @@ public class ErrorProneOptionsTest {
           reference.getDisableAllChecks().set(true);
           reference.enable("BetaApi");
           reference.option("NullAway:AnnotatedPackages", "net.ltgt.gradle.errorprone");
-        });
+        },
+        List.of(new SeverityOverride.CheckSeverity("NullAway", Severity.DEFAULT)));
   }
 
   private void doTestOptions(
       Consumer<ErrorProneOptions> configure, Consumer<ErrorProneOptions> reference) {
+    doTestOptions(configure, reference, List.of());
+  }
+
+  private void doTestOptions(
+      Consumer<ErrorProneOptions> configure,
+      Consumer<ErrorProneOptions> reference,
+      List<SeverityOverride> prefixedSeverityOverrides) {
     var referenceOptions = objects.newInstance(ErrorProneOptions.class);
     reference.accept(referenceOptions);
     var options = objects.newInstance(ErrorProneOptions.class);
     configure.accept(options);
     var parsedOptions = parseOptions(options);
-    assertOptionsEqual(referenceOptions, parsedOptions);
+    assertOptionsEqual(referenceOptions, parsedOptions, prefixedSeverityOverrides);
   }
 
   @Test
@@ -280,16 +290,9 @@ public class ErrorProneOptionsTest {
   }
 
   private void assertOptionsEqual(
-      ErrorProneOptions options, com.google.errorprone.ErrorProneOptions parsedOptions) {
-    assertThat(parsedOptions.isDisableAllChecks()).isEqualTo(options.getDisableAllChecks().get());
-    assertThat(parsedOptions.isDisableAllWarnings())
-        .isEqualTo(options.getDisableAllWarnings().get());
-    assertThat(parsedOptions.isDropErrorsToWarnings())
-        .isEqualTo(options.getAllErrorsAsWarnings().get());
-    assertThat(parsedOptions.isSuggestionsAsWarnings())
-        .isEqualTo(options.getAllSuggestionsAsWarnings().get());
-    assertThat(parsedOptions.isEnableAllChecksAsWarnings())
-        .isEqualTo(options.getAllDisabledChecksAsWarnings().get());
+      ErrorProneOptions options,
+      com.google.errorprone.ErrorProneOptions parsedOptions,
+      List<SeverityOverride> prefixedSeverityOverrides) {
     assertThat(parsedOptions.disableWarningsInGeneratedCode())
         .isEqualTo(options.getDisableWarningsInGeneratedCode().get());
     assertThat(parsedOptions.ignoreUnknownChecks())
@@ -306,14 +309,47 @@ public class ErrorProneOptionsTest {
                 .map(Pattern::pattern)
                 .orElse(null))
         .isEqualTo(options.getExcludedPaths().getOrNull());
-    assertThat(parsedOptions.getSeverityMap())
-        .containsExactlyEntriesIn(
-            options.getChecks().get().entrySet().stream()
-                .map(entry -> Map.entry(entry.getKey(), toSeverity(entry.getValue())))
-                .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue)));
+
+    List<SeverityOverride> expectedSeverityOverrides = new ArrayList<>(prefixedSeverityOverrides);
+    maybeAddBulkOverride(
+        expectedSeverityOverrides,
+        options.getDisableAllChecks(),
+        SeverityOverride.BulkOverride.DISABLE_ALL_CHECKS);
+    maybeAddBulkOverride(
+        expectedSeverityOverrides,
+        options.getDisableAllWarnings(),
+        SeverityOverride.BulkOverride.DISABLE_ALL_WARNINGS);
+    maybeAddBulkOverride(
+        expectedSeverityOverrides,
+        options.getAllErrorsAsWarnings(),
+        SeverityOverride.BulkOverride.ALL_ERRORS_AS_WARNINGS);
+    maybeAddBulkOverride(
+        expectedSeverityOverrides,
+        options.getAllSuggestionsAsWarnings(),
+        SeverityOverride.BulkOverride.ALL_SUGGESTIONS_AS_WARNINGS);
+    maybeAddBulkOverride(
+        expectedSeverityOverrides,
+        options.getAllDisabledChecksAsWarnings(),
+        SeverityOverride.BulkOverride.ALL_DISABLED_CHECKS_AS_WARNINGS);
+    options.getChecks().get().entrySet().stream()
+        .map(entry ->
+            new SeverityOverride.CheckSeverity(entry.getKey(), toSeverity(entry.getValue())))
+        .forEach(expectedSeverityOverrides::add);
+    assertThat(parsedOptions.severityOverrides())
+        .containsExactlyElementsIn(expectedSeverityOverrides);
+
     assertThat(parsedOptions.getFlags().getFlagsMap())
         .containsExactlyEntriesIn(options.getCheckOptions().get());
     assertThat(parsedOptions.getRemainingArgs()).isEmpty();
+  }
+
+  private void maybeAddBulkOverride(
+      List<SeverityOverride> expectedSeverityOverrides,
+      Provider<Boolean> provider,
+      SeverityOverride.BulkOverride bulkOverride) {
+    if (provider.getOrElse(false)) {
+      expectedSeverityOverrides.add(bulkOverride);
+    }
   }
 
   private Severity toSeverity(CheckSeverity checkSeverity) {
